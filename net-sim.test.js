@@ -996,6 +996,41 @@ test('an authoritative hit the guest already predicted is not shown twice', () =
     `(predicted ${predicted}, shown ${shown})`);
 });
 
+test('a shot a guest fired before it died still lands', () => {
+  /* The authority decides a guest is dead from its own simulation, but that
+     guest's input needs a one-way trip to arrive. A trigger pulled a few
+     milliseconds before the decision lands a few milliseconds after it, and
+     the dead-player branch of stepRemotePlayer used to discard it: the
+     player's last shot, the one it watched a hitmarker for, never counted.
+
+     The window that admits it is one one-way trip, which is also what keeps
+     the shots a guest keeps sending until it hears the news out: those arrive
+     later than one trip after the death by exactly how late they were fired. */
+  const match = SIM.createMatch({ latencyMs: LIVE_LATENCY_MS, seed: 5 });
+  match.run(1.0);
+  SIM.faceOff(match, { distance: 8 });
+
+  const REMOTE = "G.actors.find(a => a.controller === 'remote')";
+  /* One host shot ends the guest's life, so the decision lands well inside the
+     guest's own shot interval and the shot it already fired is still in
+     flight when it does. */
+  match.host.run(`${REMOTE}.health = 10;`);
+  match.guest.run('pressFire()');
+  match.run(0.02);
+  assert.strictEqual(match.host.get(`${REMOTE}.alive`), true,
+    'the guest should still be alive at this point');
+
+  const before = match.host.get('G.player.health');
+  match.host.run('pressFire()');
+  match.run(0.3);
+
+  assert.strictEqual(match.host.get(`${REMOTE}.alive`), false,
+    'the authority should have killed the guest');
+  const shotDamage = match.host.get(`WBY[${REMOTE}.weapon].dmg`);
+  assert.strictEqual(match.host.get('G.player.health'), before - shotDamage,
+    'exactly the shot already in flight should land, and no shot sent after the death');
+});
+
 test('a guest can win a duel against an equally quick host', () => {
   /* Both players track perfectly and draw a reaction time from the same
      distribution, so an even split is what fairness would look like and every
