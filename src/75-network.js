@@ -2366,6 +2366,41 @@ function netNarrowRewind(shooter, renderTime) {
   return G.time - clamp(G.time - renderTime, low, high);
 }
 
+/* A shot the guest pulled while it was still alive, arriving after the host
+   already decided it was not.
+
+   The host kills from its own simulation, but a guest's input takes a one-way
+   trip to get there: the trigger it pulled a few milliseconds before the
+   decision lands a few milliseconds after it. Dropping that input -- which is
+   what the dead-player branch of stepRemotePlayer did -- is the player's last
+   shot not counting, and the player watched a hitmarker for it.
+
+   The window that separates it from the shots a guest keeps sending because it
+   has not heard the news yet is one one-way trip, not a guess: the input
+   arrived one trip after the shot was fired, so a shot fired before the death
+   arrives within one trip of it, and a shot fired after arrives later than
+   that by however late it was fired. The trip is the relay's attested round
+   trip, which the guest does not author. */
+const NET_POSTHUMOUS_ONE_WAY_FALLBACK = 0.15;
+function netPosthumousWindow(a) {
+  const measured = a && a.netRelayRttMs;
+  return Number.isFinite(measured) && measured > 0
+    ? measured / 2000
+    : NET_POSTHUMOUS_ONE_WAY_FALLBACK;
+}
+
+/* Resolved through the same lag-compensated path as a live shot, so it lands
+   where the shooter saw its target rather than where the target had moved to
+   by the time the authority heard about it. */
+function netPosthumousShot(a, input) {
+  if (!netIsHost() || !a || a.controller !== 'remote') return false;
+  if (!Number.isFinite(a.netDeathAt) || a.netDeathAt <= 0) return false;
+  if (G.time - a.netDeathAt > netPosthumousWindow(a)) return false;
+  if (!input || !Number.isFinite(input.renderTime) || input.renderTime <= 0)
+    return false;
+  return fireWeapon(a, input.fireSeq, input.renderTime, true);
+}
+
 function netBeginLagCompensation(shooter, renderTime) {
   if (!netIsHost() || shooter.controller !== 'remote' ||
       !shooter.netHistory || !shooter.netHistory.length) return null;

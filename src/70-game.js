@@ -96,6 +96,7 @@ function makeActor(opts) {
     brain: null, char: null, plate: null, blob: null, bubble: null, state: 'idle',
     netInput: null, netTarget: null, lastInputSeq: -1, lastWeaponSeq: -1,
     inputAck: 0, weaponAck: 0, netLagOffset: null, netRelayRttMs: 0,
+    netDeathAt: 0,
     lastFireSeq: 0, lastReloadSeq: 0, pendingFireUntil: 0,
     pendingFireSeq: 0, pendingRenderTime: 0
   };
@@ -186,7 +187,7 @@ function respawnActor(a, instant) {
   a.yaw = spawnYaw; a.pitch = 0;
   a.aimYaw = spawnYaw; a.aimPitch = 0; a.bodyYaw = spawnYaw + Math.PI;
   a.health = a.maxHealth; a.alive = true;
-  a.deathT = 0; a.spawnT = 0.45; a.respawnT = 0;
+  a.deathT = 0; a.spawnT = 0.45; a.respawnT = 0; a.netDeathAt = 0;
   a.shield = CFG.spawnShield;
   a.streak = 0;
   const w = WBY[a.weapon];
@@ -472,10 +473,13 @@ function actorShotEffect(a) {
   return netActorCosmetics(a).effect || null;
 }
 
-function fireWeapon(a, fireSeq, renderTime) {
+function fireWeapon(a, fireSeq, renderTime, posthumous) {
   const w = WBY[a.weapon];
   const visualOnly = a.isPlayer && typeof netIsGuest === 'function' && netIsGuest();
-  if (a.fireCd > 0 || a.reloadT > 0 || !a.alive) return false;
+  /* posthumous is the one case a dead actor still shoots: a trigger pulled
+     before the authority decided the life was over, arriving afterwards. See
+     netPosthumousShot. */
+  if (a.fireCd > 0 || a.reloadT > 0 || (!a.alive && !posthumous)) return false;
   if (a.ammo <= 0) {
     if (a.isPlayer && a.fireCd <= 0) { SFX.empty(); a.fireCd = 0.25; }
     tryReload(a);
@@ -623,6 +627,9 @@ function killActor(target, from) {
   target.alive = false;
   target.health = 0;
   target.deathT = 0;
+  /* When the authority decided this life was over, so an input still crossing
+     the wire can be told apart from one sent by a player who already knew. */
+  target.netDeathAt = G.time;
   target.deathDir = rng() < 0.5 ? -1 : 1;
   target.respawnT = CFG.respawn;
   target.deaths++;
@@ -1075,7 +1082,14 @@ function stepRemotePlayer(a, dt) {
   /* Death is a permanent blocker for this life. Consume its edges before
      returning so a late tap cannot turn into a shot immediately on respawn. */
   if (!a.alive) {
-    if (fireEdge) a.lastFireSeq = it.fireSeq;
+    if (fireEdge) {
+      a.lastFireSeq = it.fireSeq;
+      /* ...but a shot pulled before the authority decided this life was over
+         is still on the wire, and dropping it is the player's last shot not
+         counting. netPosthumousShot resolves exactly those and refuses the
+         shots a guest keeps sending until it hears the news. */
+      if (typeof netPosthumousShot === 'function') netPosthumousShot(a, it);
+    }
     a.pendingFireUntil = 0;
     a.pendingFireSeq = 0;
     a.pendingRenderTime = 0;
